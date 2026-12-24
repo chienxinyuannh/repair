@@ -22,6 +22,8 @@
     work: {},            // 總務處理表單（依單號暫存，避免重畫時輸入不見）
     extra: {},           // 查詢結果裡、不在首頁資料中的單
     km: {},              // 各單「以前類似的處理」
+    dispText: {},        // 待處置的處置說明（輸入中）
+    keepResult: {},      // 重新讀取時要保留的處理結果
     sq: { q: '', status: '' }, sRes: null,   // 查詢
     st: { range: 'month', from: '', to: '' }, sData: null   // 統計
   };
@@ -158,7 +160,7 @@
   // 總務的清單分組
   var GA_LISTS = {
     gaNew: ['待接單'],
-    gaWork: ['處理中', '待料', '委外處理中'],
+    gaWork: ['待處置', '處理中', '待料', '委外處理中'],
     gaSign: ['待主任核示', '待結案簽核']
   };
   var DIR_SIGN = ['待主任核示', '待結案簽核'];
@@ -181,7 +183,7 @@
       var nNew = inStatus(GA_LISTS.gaNew).length;
       return [
         { k: 'gaNew', label: '待接單', n: nNew, alert: nNew > 0 },
-        { k: 'gaWork', label: '處理中', n: inStatus(GA_LISTS.gaWork).length },
+        { k: 'gaWork', label: '處理中', n: inStatus(GA_LISTS.gaWork).length, alert: inStatus(['待處置']).length > 0 },
         { k: 'gaSign', label: '待簽核', n: inStatus(GA_LISTS.gaSign).length },
         { k: 'search', label: '查詢' },
         { k: 'stats', label: '統計' }
@@ -415,6 +417,7 @@
       '</h3>' +
       '<div class="meta">' + esc(t.floor) + '　' + esc(t.location) + '　' + esc(t.category) + (t.asset && role() !== '一般' ? '　<span class="tag">' + esc(t.asset) + '</span>' : '') + '</div>' +
       (t.status === '待主任核示' && role() !== '一般' ? '<div class="meta"><b>申請' + esc(t.approvalType) + '</b>' + (t.approvalType === '委外' ? '　' + esc(t.vendor) + '　估價 ' + money(t.quote) : '') + '</div>' : '') +
+      (t.status === '待處置' ? '<div class="meta bad">主任已同意報廢，等總務拆解或丟棄</div>' : '') +
       (t.status === '待結案簽核' && role() !== '一般' ? '<div class="meta"><b>' + esc(t.result) + '</b>' + (t.record ? '　' + esc(t.record.slice(0, 30)) + (t.record.length > 30 ? '…' : '') : '') + '</div>' : '') +
       '<div class="meta">' + esc(t.reporterName) + ' ' + md(t.reportDate) + ' 報修' +
       (t.acceptedBy && t.status !== '待接單' && role() !== '一般' ? '　' + esc(t.acceptedBy) + ' 處理' : '') + '</div>' + due +
@@ -430,15 +433,19 @@
   }
 
   function viewGaList(k) {
-    var list = inStatus(GA_LISTS[k]).sort(byUrgent);
+    var list = inStatus(GA_LISTS[k]).sort(function (a, b) {
+      return ((b.status === '待處置') - (a.status === '待處置')) || byUrgent(a, b);   // 待處置排最前面
+    });
     var hint = {
       gaNew: '新進的報修單。按「接單」開始處理，報修內容有誤可以退回。',
-      gaWork: '已接的單。點開填維修紀錄、送核示或送結案。',
+      gaWork: '已接的單。點開選處理結果、填說明，按確定。',
       gaSign: '等主任簽核的單，不用處理。主任退回的會回到「處理中」。'
     }[k];
     var late = list.filter(function (t) { return t.overdue; }).length;
     var h = '<div class="muted small" style="margin:0 2px 10px">' + hint + (late ? '　<b style="color:var(--bad)">逾期 ' + late + ' 件</b>' : '') + '</div>';
     if (k === 'gaWork') {
+      var disp = list.filter(function (t) { return t.status === '待處置'; });
+      if (disp.length) h += '<div class="alertbox bad">主任已同意報廢 ' + disp.length + ' 件，可以拆零件或丟棄了。處置完點開單子填說明結案。</div>';
       var back = list.filter(function (t) { return t.status === '處理中' && (t.approvalResult === '退回' || t.closeResult === '退回'); });
       if (back.length) h += '<div class="alertbox bad">主任退回 ' + back.length + ' 件，請看單上的退回意見。</div>';
     }
@@ -511,7 +518,9 @@
         kv('維修紀錄', t.record) + kv('廠商', [t.vendor, t.vendorContact, t.vendorPhone].filter(Boolean).join('　')) +
         kv('估價金額', money(t.quote)) + kv('評估說明', t.assessment) +
         kv('材料費', money(t.materialCost)) + kv('工時', t.laborHours ? t.laborHours + ' 小時' : '') + kv('委外費用', money(t.vendorCost)) +
-        kv('結案結果', FINAL[t.status] || t.status === '待結案簽核' ? t.result : '') + kv('備註', t.note);
+        kv('待料說明', t.status === '待料' || t.waitNote && !FINAL[t.status] ? t.waitNote : '') + kv('請購單號', t.prNo) +
+        kv('結案結果', FINAL[t.status] || t.status === '待結案簽核' ? t.result : '') +
+        kv('處置說明', t.disposal ? t.disposal + '（' + t.disposedBy + ' ' + mdt(t.disposedAt) + '）' : '') + kv('備註', t.note);
       if (work) h += '<div class="sec">處理情形</div><dl class="kv">' + work + '</dl>';
     }
 
@@ -527,6 +536,7 @@
       if (!d.photos.length && !canAddPhoto(t)) h += '<div class="muted small">沒有照片</div>';
 
       if (editing) h += workHtml(t, d);
+      if (canWorkRole() && t.status === '待處置') h += disposeHtml(t);
       if (role() === '主任' && DIR_SIGN.indexOf(t.status) >= 0) h += signHtml(t, d);
 
       h += '<div class="sec">處理紀錄</div><ul class="timeline">' + d.history.map(function (x) {
@@ -542,12 +552,15 @@
     return h;
   }
 
-  // ===== 總務處理表單 =====
+  // ===== 總務處理表單（v2：處理結果四選一＋確定） =====
+  var WORK_KEYS = ['asset', 'method', 'record', 'vendor', 'vendorContact', 'vendorPhone', 'quote', 'assessment',
+    'materialCost', 'laborHours', 'vendorCost', 'note', 'waitNote', 'prNo'];
   function workOf(t) {
     if (!S.work[t.id]) {
-      var w = {};
-      ['asset', 'method', 'record', 'vendor', 'vendorContact', 'vendorPhone', 'quote', 'assessment', 'materialCost', 'laborHours', 'vendorCost', 'note']
-        .forEach(function (k) { w[k] = t[k] || ''; });
+      var keep = S.keepResult[t.id] || {};          // 上傳照片重新讀取後，保留剛選的處理結果
+      var w = { result: keep.result || '', outcome: keep.outcome || '' };
+      delete S.keepResult[t.id];
+      WORK_KEYS.forEach(function (k) { w[k] = t[k] || ''; });
       S.work[t.id] = w;
     }
     return S.work[t.id];
@@ -562,40 +575,78 @@
       (opts.area ? '>' + esc(w[k]) + '</textarea>' : ' value="' + esc(w[k]) + '">');
   }
 
+  // 每個處理結果：說明、接下來會怎樣、哪些狀態不能選
+  var RESULT_INFO = {
+    '處理完成': { sub: '送主任結案簽核', next: '按確定後送主任結案簽核。', off: {} },
+    '待料': { sub: '等零件，不用簽', next: '按確定後狀態改為「待料」，不用主任簽。料到修好後，再選「處理完成」。', off: { '待料': 1, '委外處理中': 1 } },
+    '委外': { sub: '送主任核示', next: '按確定後送主任核示，主任同意後才能請廠商來修。', off: { '委外處理中': 1 } },
+    '報廢': { sub: '送主任核示', next: '按確定後送主任核示。主任同意後，單子會變「待處置」，那時才可以拆零件或丟棄。', off: {} }
+  };
+  var OUTCOMES = ['已修好', '無法修好，堪用照常使用'];
+  var SCRAP_WORDS = /報廢|無法維修|無法修|不能修|修不好|沒辦法修|換新|淘汰|丟掉/;
+
+  function assetInput() {
+    var w = S.work[S.detailId];
+    return '<input type="text" id="w_asset" data-w="asset" list="assetList" placeholder="例如：水龍頭、電動床、冷氣" value="' + esc(w.asset) + '">' +
+      '<datalist id="assetList">' + (S.data.assets || []).map(function (a) { return '<option value="' + esc(a) + '">'; }).join('') + '</datalist>';
+  }
+
   function workHtml(t) {
     var w = workOf(t);
-    var out = w.method === '委外修繕' || t.status === '委外處理中';
+    var isOut = t.status === '委外處理中';
     var h = '<div class="sec">以前類似的處理</div><div id="km">' + kmHtml(S.km[t.id]) + '</div>';
-    h += '<div class="sec">處理</div>';
-    h += '<label for="w_asset">設備品項<span class="req">*</span><span class="opt">統計與查詢用，選以前用過的名稱</span></label>' +
-      '<input type="text" id="w_asset" data-w="asset" list="assetList" placeholder="例如：水龍頭、電動床、冷氣" value="' + esc(w.asset) + '">' +
-      '<datalist id="assetList">' + (S.data.assets || []).map(function (a) { return '<option value="' + esc(a) + '">'; }).join('') + '</datalist>';
-    h += '<label>處理方式<span class="req">*</span></label><div class="choices">' +
-      ['內部修繕', '委外修繕'].map(function (m) {
-        var dis = t.status === '委外處理中' && m === '內部修繕';
-        return '<button type="button" class="choice' + (w.method === m ? ' on' : '') + '" data-m="' + m + '"' + (dis ? ' disabled' : '') + '>' + m + '</button>';
+    if (t.status === '待料') {
+      h += '<div class="note">待料中：' + esc(t.waitNote || '（沒寫說明）') + (t.prNo ? '　請購單號 ' + esc(t.prNo) : '') +
+        '<br><button class="link" id="wResume">料到了，還要一陣子才修好？改回處理中</button></div>';
+    }
+    h += '<div class="sec">處理結果</div><div class="choices results">' +
+      Object.keys(RESULT_INFO).map(function (r) {
+        var dis = RESULT_INFO[r].off[t.status];
+        return '<button type="button" class="choice r-' + r + (w.result === r ? ' on' : '') + '" data-r="' + r + '"' + (dis ? ' disabled' : '') + '>' +
+          r + '<small>' + (dis ? '現在不能選' : RESULT_INFO[r].sub) + '</small></button>';
       }).join('') + '</div>';
-    h += wInput('record', '維修紀錄', { area: true, req: true, ph: '做了什麼、換了什麼零件' });
-    if (out) {
+
+    var lbl = function (text, req, opt) { return '<label for="w_asset">' + text + (req ? '<span class="req">*</span>' : '') + (opt ? '<span class="opt">' + opt + '</span>' : '') + '</label>'; };
+    if (!w.result) {
+      h += '<div class="hint" style="margin-top:10px">先選處理結果，下面會出現要填的欄位。</div>';
+    } else if (w.result === '處理完成') {
+      h += '<label>修好了嗎？<span class="req">*</span></label><div class="choices outcomes">' + OUTCOMES.map(function (o, i) {
+        return '<button type="button" class="choice o' + i + (w.outcome === o ? ' on' : '') + '" data-o="' + o + '">' + o + '</button>';
+      }).join('') + '</div>';
+      var unfixed = w.outcome === OUTCOMES[1];
+      h += lbl('設備品項', true, '統計與查詢用，選以前用過的名稱') + assetInput();
+      h += wInput('record', '維修紀錄', { area: true, req: true, ph: unfixed ? '查到什麼問題、為什麼修不好、使用上要注意什麼' : '做了什麼、換了什麼零件' });
+      h += '<div class="grid2"><div>' + wInput('materialCost', '材料費（元）', { num: true }) + '</div><div>' + wInput('laborHours', '工時（小時）', { num: true }) + '</div></div>';
+      if (isOut) h += wInput('vendorCost', '委外費用（元）', { num: true, req: true });
+      h += wInput('note', '備註');
+    } else if (w.result === '待料') {
+      h += lbl('設備品項', false, '知道的話先填') + assetInput();
+      h += wInput('waitNote', '待料說明', { area: true, req: true, ph: '等什麼料、大概何時到' });
+      h += wInput('prNo', '請購單號', { opt: '有開請購單才填，例如 PR-202612-003' });
+    } else if (w.result === '委外') {
+      h += lbl('設備品項', true) + assetInput();
       h += '<div class="grid2">' + wInput('vendor', '廠商名稱', { req: true }) + '<div>' + wInput('vendorContact', '聯絡人') + '</div></div>';
       h += '<div class="grid2"><div>' + wInput('vendorPhone', '電話') + '</div><div>' + wInput('quote', '估價金額（元）', { num: true, req: true }) + '</div></div>';
+      h += wInput('assessment', '評估說明', { area: true, req: true, ph: '為什麼要委外、有沒有比價' });
+    } else if (w.result === '報廢') {
+      h += lbl('設備品項', true) + assetInput();
+      h += wInput('assessment', '評估說明', { area: true, req: true, ph: '為什麼不修了，例如修理費接近新品、零件停產' });
     }
-    h += wInput('assessment', '評估說明', { area: true, opt: '送委外或報廢核示時必填', ph: '為什麼要委外或報廢、比價情形' });
-    h += '<div class="grid2"><div>' + wInput('materialCost', '材料費（元）', { num: true }) + '</div><div>' + wInput('laborHours', '工時（小時）', { num: true }) + '</div></div>';
-    if (out) h += wInput('vendorCost', '委外費用（元）', { num: true, opt: '委外完工送結案時必填' });
-    h += wInput('note', '備註');
 
-    h += '<div class="acts" style="margin-top:14px">';
-    h += '<button class="btn" id="wSave">儲存</button>';
-    if (t.status === '處理中') h += '<button class="btn" id="wWait">改待料</button>';
-    if (t.status === '待料') h += '<button class="btn" id="wResume">料到了，回處理中</button>';
-    if (t.status !== '委外處理中') {
-      h += '<button class="btn" id="wOut">送委外核示</button><button class="btn" id="wScrap">送報廢核示</button>';
-    }
-    h += '<button class="btn primary" id="wClose">送結案簽核</button>';
-    if (t.status !== '委外處理中') h += '<button class="btn danger" id="wReturn">退回</button>';
+    h += '<button class="btn primary block" id="wOk"' + (w.result ? '' : ' disabled') + '>確定</button>';
+    h += '<div class="acts" style="margin-top:10px"><button class="btn sm" id="wSave">暫存，晚點再填</button>';
+    if (t.status !== '委外處理中') h += '<button class="btn sm danger" id="wReturn">退回這張單</button>';
     h += '</div>';
     return h;
+  }
+
+  // 主任同意報廢後：總務填處置說明就結案
+  function disposeHtml(t) {
+    return '<div class="sec">處置</div><div class="alertbox bad">主任已同意報廢' + (t.approvalComment ? '（' + esc(t.approvalComment) + '）' : '') +
+      '，可以拆下可用零件或丟棄了。處置完填說明，按確定就結案。</div>' +
+      '<label for="dispText">處置說明<span class="req">*</span></label>' +
+      '<textarea id="dispText" placeholder="例如：拆下馬達留用，機體交回收商">' + esc(S.dispText[t.id] || '') + '</textarea>' +
+      '<button class="btn primary block" id="dispOk">確定，已處置</button>';
   }
 
   // 在明細裡展開一個確認區，取代跳出視窗
@@ -604,7 +655,7 @@
     box.innerHTML = '<div class="askbox' + (opts.danger ? ' bad' : '') + '"><b>' + esc(opts.title) + '</b>' +
       (opts.body || '') +
       (opts.input ? '<textarea id="askText" placeholder="' + esc(opts.placeholder || '') + '"></textarea>' : '') +
-      '<div class="foot"><button class="btn" id="askNo">取消</button><button class="btn ' + (opts.danger ? 'danger' : 'primary') + '" id="askOk">' + esc(opts.ok || '確定') + '</button></div></div>';
+      '<div class="foot"><button class="btn" id="askNo">' + esc(opts.no || '取消') + '</button><button class="btn ' + (opts.danger ? 'danger' : 'primary') + '" id="askOk">' + esc(opts.ok || '確定') + '</button></div></div>';
     document.getElementById('dFoot').classList.add('hidden');
     box.scrollIntoView({ block: 'center' });
     var txt = document.getElementById('askText');
@@ -632,90 +683,107 @@
     }, function () {});
   }
 
+  function redrawDetail(t, d) {
+    var y = $mbody.scrollTop;
+    openModal(detailHtml(t, d)); bindDetail(t, d);
+    $mbody.scrollTop = y;
+  }
+
+  // 依處理結果檢查必填，回傳缺的欄位
+  function missing(t, w) {
+    var m = [], s = function (k) { return String(w[k] || '').trim(); };
+    if (w.result === '處理完成') {
+      if (!w.outcome) m.push('修好了嗎（已修好或無法修好）');
+      if (!s('asset')) m.push('設備品項');
+      if (!s('record')) m.push('維修紀錄');
+      if (t.status === '委外處理中' && !s('vendorCost')) m.push('委外費用');
+    } else if (w.result === '待料') {
+      if (!s('waitNote')) m.push('待料說明');
+    } else if (w.result === '委外') {
+      if (!s('asset')) m.push('設備品項');
+      if (!s('vendor')) m.push('廠商名稱');
+      if (!s('quote')) m.push('估價金額');
+      if (!s('assessment')) m.push('評估說明');
+    } else if (w.result === '報廢') {
+      if (!s('asset')) m.push('設備品項');
+      if (!s('assessment')) m.push('評估說明');
+    }
+    return m;
+  }
+
   function bindWork(t, d) {
     var w = workOf(t);
     Array.prototype.forEach.call($mbody.querySelectorAll('[data-w]'), function (el) {
       el.addEventListener('input', function () { w[el.getAttribute('data-w')] = el.value; });
     });
-    Array.prototype.forEach.call($mbody.querySelectorAll('[data-m]'), function (b) {
-      b.onclick = function () {
-        w.method = b.getAttribute('data-m');
-        var y = $mbody.scrollTop;
-        openModal(detailHtml(t, d)); bindDetail(t, d);
-        $mbody.scrollTop = y;
-      };
+    Array.prototype.forEach.call($mbody.querySelectorAll('[data-r]'), function (b) {
+      b.onclick = function () { w.result = b.getAttribute('data-r'); redrawDetail(t, d); };
+    });
+    Array.prototype.forEach.call($mbody.querySelectorAll('[data-o]'), function (b) {
+      b.onclick = function () { w.outcome = b.getAttribute('data-o'); redrawDetail(t, d); };
     });
     var assetEl = document.getElementById('w_asset');
-    assetEl.addEventListener('change', function () { loadKm(t, true); });
+    if (assetEl) assetEl.addEventListener('change', function () { loadKm(t, true); });
     if (!S.km[t.id]) loadKm(t); else bindKm();
-    var fields = function () { return Object.assign({}, w); };
+    var fields = function () { var f = Object.assign({}, w); delete f.result; delete f.outcome; return f; };
     var afterPhotos = d.photos.filter(function (p) { return p.kind === '處理後'; }).length;
 
     document.getElementById('wSave').onclick = function () {
-      api('saveWork', { id: t.id, fields: fields() }, false, '儲存中…').then(function (r) { after(r, '已儲存', true, t.id); }, function () {});
-    };
-    var wait = document.getElementById('wWait');
-    if (wait) wait.onclick = function () {
-      ask({ title: '改成待料', input: true, placeholder: '等什麼料、預計何時到（選填）', ok: '改待料', onOk: function (v) {
-        api('setWaiting', { id: t.id, waiting: true, comment: v, fields: fields() }, false).then(function (r) { after(r, '已改成待料', false, t.id); }, function () {});
-      } });
+      api('saveWork', { id: t.id, fields: fields() }, false, '暫存中…').then(function (r) { after(r, '已暫存', true, t.id); }, function () {});
     };
     var resume = document.getElementById('wResume');
     if (resume) resume.onclick = function () {
       api('setWaiting', { id: t.id, waiting: false, fields: fields() }, false).then(function (r) { after(r, '回到處理中', true, t.id); }, function () {});
     };
-    var out = document.getElementById('wOut');
-    if (out) out.onclick = function () {
-      var miss = [];
-      if (!w.asset.trim()) miss.push('設備品項');
-      if (!w.vendor.trim()) miss.push('廠商名稱');
-      if (!String(w.quote).trim()) miss.push('估價金額');
-      if (!w.assessment.trim()) miss.push('評估說明');
-      if (miss.length) {
-        if (w.method !== '委外修繕') { w.method = '委外修繕'; openModal(detailHtml(t, d)); bindDetail(t, d); }
-        toast('送委外核示要先填：' + miss.join('、'), true);
-        return;
-      }
-      ask({ title: '送主任核示：委外修繕', ok: '送出',
-        body: '<ul class="check">' + checkRow(true, '廠商：' + w.vendor) + checkRow(true, '估價：' + money(String(w.quote).replace(/,/g, ''))) + checkRow(true, '評估：' + w.assessment) + '</ul>',
-        onOk: function () {
-          api('submitApproval', { id: t.id, type: '委外', fields: fields() }, false, '送出中…').then(function (r) { after(r, '已送主任核示', false, t.id); }, function () {});
-        } });
-    };
-    var scrap = document.getElementById('wScrap');
-    if (scrap) scrap.onclick = function () {
-      if (!w.asset.trim()) { toast('送報廢核示要先填設備品項', true); assetEl.focus(); return; }
-      if (!w.assessment.trim()) { toast('送報廢核示要先填評估說明', true); document.getElementById('w_assessment').focus(); return; }
-      ask({ title: '送主任核示：報廢', ok: '送出', danger: true,
-        body: '<ul class="check">' + checkRow(true, '評估：' + w.assessment) + '</ul><div class="small">主任核准後直接進「待結案簽核」，結案結果為報廢。</div>',
-        onOk: function () {
-          api('submitApproval', { id: t.id, type: '報廢', fields: fields() }, false, '送出中…').then(function (r) { after(r, '已送主任核示', false, t.id); }, function () {});
-        } });
-    };
-    document.getElementById('wClose').onclick = function () {
-      var isOut = t.status === '委外處理中';
-      var miss = [];
-      if (!w.asset.trim()) miss.push('設備品項');
-      if (!w.method) miss.push('處理方式');
-      if (!w.record.trim()) miss.push('維修紀錄');
-      if (isOut && !String(w.vendorCost).trim()) miss.push('委外費用');
-      if (miss.length) { toast('送結案要先填：' + miss.join('、'), true); return; }
-      var hasCost = String(w.materialCost).trim() || String(w.vendorCost).trim() || String(w.laborHours).trim();
-      ask({ title: '送主任結案簽核', ok: '送出',
-        body: '<ul class="check">' +
-          checkRow(true, '設備品項：' + w.asset) +
-          checkRow(true, '處理方式：' + w.method) +
-          checkRow(true, '維修紀錄已填') +
-          checkRow(!!hasCost, hasCost ? '費用或工時已填' : '沒有填費用或工時，確定不用嗎？') +
-          checkRow(afterPhotos > 0, afterPhotos ? '處理後照片 ' + afterPhotos + ' 張' : '沒有處理後照片，建議先拍一張') +
-          checkRow(true, '現場已恢復、報修人知道修好了') +
-          '</ul>',
-        onOk: function () {
-          api('submitClose', { id: t.id, fields: fields() }, false, '送出中…').then(function (r) { after(r, '已送主任結案簽核', false, t.id); }, function () {});
-        } });
-    };
     var ret = document.getElementById('wReturn');
     if (ret) ret.onclick = function () { askReturn(t); };
+
+    document.getElementById('wOk').onclick = function () {
+      if (!w.result) { toast('請先選處理結果', true); return; }
+      var miss = missing(t, w);
+      if (miss.length) { toast('還沒填：' + miss.join('、'), true); return; }
+      var r = w.result, rows = '', unfixed = r === '處理完成' && w.outcome === OUTCOMES[1];
+      if (r === '處理完成') {
+        var hasCost = String(w.materialCost).trim() || String(w.vendorCost).trim() || String(w.laborHours).trim();
+        rows = checkRow(true, '設備品項：' + w.asset) + checkRow(true, '維修紀錄：' + w.record) +
+          checkRow(!!hasCost, hasCost ? '費用或工時已填' : '沒有填費用或工時，確定不用嗎？') +
+          checkRow(afterPhotos > 0, afterPhotos ? '處理後照片 ' + afterPhotos + ' 張' : '沒有處理後照片，之後也可以補') +
+          checkRow(true, unfixed ? '已告訴報修人：沒修好，先照常使用' : '現場已恢復、報修人知道修好了');
+      } else if (r === '待料') {
+        rows = checkRow(true, '待料說明：' + w.waitNote) + (w.prNo ? checkRow(true, '請購單號：' + w.prNo) : '');
+      } else if (r === '委外') {
+        rows = checkRow(true, '廠商：' + w.vendor) + checkRow(true, '估價：' + money(String(w.quote).replace(/,/g, ''))) + checkRow(true, '評估：' + w.assessment);
+      } else {
+        rows = checkRow(true, '設備品項：' + w.asset) + checkRow(true, '評估：' + w.assessment);
+      }
+      // 防呆：選已修好，說明裡卻寫了報廢、修不好
+      var hit = r === '處理完成' && w.outcome === OUTCOMES[0] && ((w.record || '') + ' ' + (w.note || '')).match(SCRAP_WORDS);
+      ask({
+        title: '處理結果：' + r + (r === '處理完成' ? '（' + w.outcome + '）' : ''), ok: '確定送出', no: '選錯了，回去改', danger: r === '報廢' || !!hit,
+        body: '<div class="next">' + RESULT_INFO[r].next + (unfixed ? '主任會看到這個東西沒修好，統計會另外列在「無法修復」。' : '') + '</div>' +
+          (hit ? '<div class="alertbox bad">說明裡寫了「' + esc(hit[0]) + '」，確定是「已修好」嗎？如果修不好但還能用，請選「無法修好，堪用照常使用」；不能用了請選「報廢」。</div>' : '') +
+          '<ul class="check">' + rows + '</ul>',
+        onOk: function () {
+          api('submitResult', { id: t.id, result: r, outcome: w.outcome, fields: fields() }, false, '送出中…').then(function (res) {
+            after(res, { '處理完成': '已送主任結案簽核', '待料': '已改成待料', '委外': '已送主任核示', '報廢': '已送主任核示' }[r], false, t.id);
+          }, function () {});
+        }
+      });
+    };
+  }
+
+  function bindDispose(t) {
+    var txt = document.getElementById('dispText');
+    txt.oninput = function () { S.dispText[t.id] = txt.value; };
+    document.getElementById('dispOk').onclick = function () {
+      var v = txt.value.trim();
+      if (!v) { toast('請填處置說明', true); txt.focus(); return; }
+      ask({ title: '處置完成：' + t.id, ok: '確定結案', danger: true,
+        body: '<div class="next">按確定後這張單以「報廢」結案。</div><ul class="check">' + checkRow(true, '處置說明：' + v) + '</ul>',
+        onOk: function () {
+          api('dispose', { id: t.id, disposal: v }, false, '送出中…').then(function (r) { delete S.dispText[t.id]; after(r, '已處置，結案為報廢', false, t.id); }, function () {});
+        } });
+    };
   }
 
   function askReturn(t) {
@@ -747,6 +815,7 @@
     if (dr) dr.onclick = function () { askReturn(t); };
     if (!d) return;
     if (canWork(t)) bindWork(t, d);
+    if (canWorkRole() && t.status === '待處置') bindDispose(t);
     if (role() === '主任' && DIR_SIGN.indexOf(t.status) >= 0) bindSign(t, d);
     Array.prototype.forEach.call($mbody.querySelectorAll('[data-pid]'), function (el) {
       var pid = el.getAttribute('data-pid');
@@ -771,6 +840,7 @@
         pre.then(function () {
           return api('addPhotos', { id: t.id, kind: kind, photos: tmp.map(function (p) { return { dataUrl: p }; }) }, false, '上傳照片中…');
         }).then(function (r) {
+          if (S.work[t.id] && S.work[t.id].result) S.keepResult[t.id] = { result: S.work[t.id].result, outcome: S.work[t.id].outcome };
           setData(r); delete S.work[t.id]; toast('已加入 ' + tmp.length + ' 張照片'); openDetail(t.id);
         }, function () {});
       });
@@ -823,7 +893,7 @@
     return '<div class="km">' +
       '<div class="kmh"><b>' + esc(x.asset || x.item) + '</b>　' + esc(x.floor) + ' ' + esc(x.location) +
       '<span class="muted small">　' + esc(x.id) + '　' + md(x.reportDate) + '</span></div>' +
-      '<div class="small muted">' + esc(x.method || '') + (x.status === '報廢' ? '　報廢' : '') + (x.days === 0 ? '　當天完工' : x.days !== '' ? '　' + x.days + ' 天完工' : '') +
+      '<div class="small muted">' + esc(x.method || '') + (x.status === '報廢' ? '　報廢' : '') + (x.result === '無法修復，照常使用' ? '　<b style="color:var(--warn)">沒修好，照常使用</b>' : '') + (x.days === 0 ? '　當天完工' : x.days !== '' ? '　' + x.days + ' 天完工' : '') +
       (x.vendor ? '　廠商：' + esc(x.vendor) + (x.vendorPhone ? ' ' + esc(x.vendorPhone) : '') : '') + '</div>' +
       '<div class="kmr">' + esc(x.record) + '</div>' +
       (cost ? '<div class="small muted">' + cost + '</div>' : '') +
@@ -848,7 +918,7 @@
 
   // ===== 查詢 =====
   function viewSearch() {
-    var sts = ['進行中', '逾期'].concat(S.data.statuses);
+    var sts = ['進行中', '逾期', '無法修復'].concat(S.data.statuses);
     var h = '<form class="toolbar" id="sForm"><input type="search" id="sQ" placeholder="品項、地點、維修紀錄、廠商、單號…" value="' + esc(S.sq.q) + '">' +
       '<select id="sStatus"><option value="">全部狀態</option>' +
       sts.map(function (x) { return '<option' + (S.sq.status === x ? ' selected' : '') + '>' + x + '</option>'; }).join('') +
@@ -954,6 +1024,7 @@
       tile('平均完工天數', d.avgDays === '' ? '－' : d.avgDays + ' 天', '報修日到完工日') +
       tile('費用合計', money(d.cost.total) || '0 元', '材料 ' + (money(d.cost.material) || '0 元') + '　委外 ' + (money(d.cost.vendor) || '0 元')) +
       tile('委外', d.outsource + ' 件', '報廢 ' + d.scrapped + ' 件') +
+      tile('無法修復', d.unfixed + ' 件', '沒修好、照常使用') +
       tile('內部工時', d.cost.hours + ' 小時', '') +
       '</div>';
     h += '<div class="panel"><div class="ptitle">依緊急程度</div><table class="tbl"><thead><tr><th>緊急程度</th><th>時限</th><th>件數</th><th>逾期</th><th>平均天數</th></tr></thead><tbody>' +
@@ -962,6 +1033,7 @@
       }).join('') + '</tbody></table></div>';
     h += '<div class="panels">' +
       ranking('最常損壞的設備品項', d.byAsset, d.total, { drill: true }) +
+      ((d.byUnfixed || []).length ? ranking('無法修復、照常使用的設備（日後可能要汰換）', d.byUnfixed, d.total, { all: true, drill: true }) : '') +
       ranking('樓層區域', d.byFloor, d.total, { all: true, drill: true }) +
       ranking('報修人', d.byReporter, d.total) +
       ranking('報修類別', d.byCategory, d.total, { all: true }) +
@@ -1009,10 +1081,11 @@
         kv('設備品項', t.asset) +
         (t.approvalType === '委外' ? kv('廠商', [t.vendor, t.vendorContact, t.vendorPhone].filter(Boolean).join('　')) + kv('估價金額', money(t.quote)) : '') +
         kv('評估說明', t.assessment) + kv('目前紀錄', t.record) + '</dl>' +
-        '<div class="small muted">' + (t.approvalType === '報廢' ? '核准後進「待結案簽核」，結案結果為報廢。' : '核准後總務聯絡廠商，狀態為「委外處理中」。') + '退回會回到「處理中」。</div>';
+        '<div class="small muted">' + (t.approvalType === '報廢' ? '核准後單子變「待處置」，總務拆解或丟棄完填說明就結案，你不用再簽。' : '核准後總務聯絡廠商，狀態為「委外處理中」。') + '退回會回到「處理中」。</div>';
     } else {
       var cost = [t.materialCost ? '材料 ' + money(t.materialCost) : '', t.vendorCost ? '委外 ' + money(t.vendorCost) : '', t.laborHours ? '工時 ' + t.laborHours + ' 小時' : ''].filter(Boolean).join('、');
-      h += '<div class="big2">結案結果：' + esc(t.result) + '</div><dl class="kv">' +
+      h += '<div class="big2">結案結果：' + esc(t.result) + '</div>' +
+        (t.result === '無法修復，照常使用' ? '<div class="small" style="color:var(--warn);font-weight:600">這個東西沒修好，總務判斷還堪用，先照常使用。</div>' : '') + '<dl class="kv">' +
         kv('設備品項', t.asset) + kv('處理方式', t.method) + kv('維修紀錄', t.record) +
         kv('廠商', t.vendor) + kv('費用', cost || '沒有填') +
         kv('處理後照片', after ? after + ' 張（在上面「照片」）' : '沒有') +
