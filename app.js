@@ -371,21 +371,43 @@
       '<div class="foot" style="display:flex;gap:8px;margin-top:18px"><button class="btn" id="seeMine" style="flex:1">我的報修</button><button class="btn primary" id="again" style="flex:1">再報一件</button></div></div>';
   }
 
-  // 照片壓縮：長邊 1600px、JPEG 品質 0.8，手機照片大約剩 200～400 KB
-  function compress(file) {
+  // 照片壓縮：先試長邊 1600px、品質 0.8；超過上限就逐步降品質、縮尺寸，直到夠小為止。
+  // 上限約 500 KB（後端單張上限 3 MB，遠高於此），所以照片不會因為太大被擋。
+  var PHOTO_LIMIT = 700 * 1024;      // dataUrl 字元數
+  var PHOTO_STEPS = [[1600, 0.8], [1600, 0.65], [1280, 0.65], [1024, 0.6], [800, 0.55], [640, 0.5], [480, 0.45]];
+  function loadImage(file) {
     return new Promise(function (resolve, reject) {
       var url = URL.createObjectURL(file);
       var img = new Image();
-      img.onload = function () {
-        var max = 1600, w = img.naturalWidth, h = img.naturalHeight, r = Math.min(1, max / Math.max(w, h));
-        var c = document.createElement('canvas');
-        c.width = Math.round(w * r); c.height = Math.round(h * r);
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      img.onload = function () { resolve({ src: img, w: img.naturalWidth, h: img.naturalHeight, done: function () { URL.revokeObjectURL(url); } }); };
+      img.onerror = function () {
         URL.revokeObjectURL(url);
-        resolve(c.toDataURL('image/jpeg', 0.8));
+        // 有些瀏覽器 <img> 讀不了，改用 createImageBitmap 再試一次
+        if (!window.createImageBitmap) return reject(new Error('讀不到這張照片'));
+        createImageBitmap(file).then(function (bm) {
+          resolve({ src: bm, w: bm.width, h: bm.height, done: function () { if (bm.close) bm.close(); } });
+        }, function () { reject(new Error('讀不到這張照片')); });
       };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('讀不到這張照片')); };
       img.src = url;
+    });
+  }
+  function compress(file) {
+    return loadImage(file).then(function (im) {
+      if (!im.w || !im.h) { im.done(); throw new Error('讀不到這張照片'); }
+      var c = document.createElement('canvas'), ctx = c.getContext('2d'), best = null;
+      for (var i = 0; i < PHOTO_STEPS.length; i++) {
+        var r = Math.min(1, PHOTO_STEPS[i][0] / Math.max(im.w, im.h));
+        var w = Math.max(1, Math.round(im.w * r)), h = Math.max(1, Math.round(im.h * r));
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);      // 透明的 PNG 轉 JPEG 不會變黑底
+        ctx.drawImage(im.src, 0, 0, w, h);
+        var url = c.toDataURL('image/jpeg', PHOTO_STEPS[i][1]);
+        if (!best || url.length < best.length) best = url;
+        if (url.length <= PHOTO_LIMIT) break;
+      }
+      im.done();
+      c.width = c.height = 1;                                    // 釋放記憶體，舊手機連拍多張才不會當掉
+      return best;
     });
   }
   function addFiles(files, target, max, done) {
@@ -395,7 +417,11 @@
     if (list.length > room) toast('最多 ' + max + ' 張，多的沒有加入', true);
     list = list.slice(0, room);
     busy(true, '處理照片中…');
-    Promise.all(list.map(function (f) { return compress(f).catch(function () { return null; }); })).then(function (urls) {
+    // 一張一張壓，同時解多張大照片，舊手機記憶體會不夠
+    var urls = [];
+    list.reduce(function (p, f) {
+      return p.then(function () { return compress(f).catch(function () { return null; }); }).then(function (u) { urls.push(u); });
+    }, Promise.resolve()).then(function () {
       busy(false);
       var bad = 0;
       urls.forEach(function (u) { if (u) target.push(u); else bad++; });
