@@ -126,7 +126,7 @@ textarea { min-height: 84px; resize: vertical; }
 .tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--soft); color: var(--main-d); font-weight: normal; white-space: nowrap; }
 .tag.s-待接單 { background: var(--main); color: #fff; }
 .tag.s-處理中, .tag.s-待料, .tag.s-委外處理中 { background: var(--warn-l); color: var(--warn); }
-.tag.s-待主任核示, .tag.s-待結案簽核 { background: #ece8f6; color: #5a4a8a; }
+.tag.s-待主任核示, .tag.s-待結案簽核, .tag.s-主任處理中 { background: #ece8f6; color: #5a4a8a; }
 .tag.s-已結案, .tag.s-退回 { background: var(--gray-l); color: var(--gray); }
 .tag.s-報廢 { background: #fff; color: var(--sub); border: 1px solid var(--line); }
 .tag.u-立即處理 { background: var(--bad); color: #fff; }
