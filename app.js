@@ -656,11 +656,12 @@
   };
   var OUTCOMES = ['已修好', '無法修好，堪用照常使用'];
   // 每個處理結果會顯示的欄位；之前暫存、這次沒顯示的，要列出來讓總務決定保留或清掉
+  var PROCESS_KEYS = ['asset', 'record', 'materialCost', 'laborHours', 'note'];   // 處理過程：一直顯示
   var RESULT_KEYS = {
-    '處理完成': ['asset', 'record', 'materialCost', 'laborHours', 'vendorCost', 'note'],
-    '待料': ['asset', 'waitNote', 'prNo'],
-    '委外': ['asset', 'vendor', 'vendorContact', 'vendorPhone', 'quote', 'assessment'],
-    '報廢': ['asset', 'assessment']
+    '處理完成': PROCESS_KEYS.concat(['vendorCost']),
+    '待料': PROCESS_KEYS.concat(['waitNote', 'prNo']),
+    '委外': PROCESS_KEYS.concat(['vendor', 'vendorContact', 'vendorPhone', 'quote', 'assessment']),
+    '報廢': PROCESS_KEYS.concat(['assessment'])
   };
   var WORK_LABEL = { asset: '設備品項', record: '維修紀錄', materialCost: '材料費', laborHours: '工時', vendorCost: '委外費用', note: '備註',
     waitNote: '待料說明', prNo: '請購單號', vendor: '廠商名稱', vendorContact: '聯絡人', vendorPhone: '電話', quote: '估價金額', assessment: '評估說明' };
@@ -694,38 +695,39 @@
       h += '<div class="note">待料中：' + esc(t.waitNote || '（沒寫說明）') + (t.prNo ? '　請購單號 ' + esc(t.prNo) : '') +
         '<br><button class="link" id="wResume">料到了，還要一陣子才修好？改回處理中</button></div>';
     }
-    h += '<div class="sec">處理結果</div><div class="choices results">' +
+    // 上段：處理過程，接單後隨時填、隨時暫存，還不用知道結果
+    h += '<div class="sec">處理過程</div><div class="hint">查了什麼、試了什麼、怎麼處理的，隨時寫、隨時暫存。後面選結果時需要的內容，可以從這裡複製。</div>';
+    h += '<label for="w_asset">設備品項<span class="opt">統計與查詢用，選以前用過的名稱</span></label>' + assetInput();
+    h += wInput('record', '處理經過', { area: true, ph: '例如：12/29 拆開檢查，電容膨脹，先訂料。結案時這段就是維修紀錄。' });
+    h += '<div class="grid2"><div>' + wInput('materialCost', '材料費（元）', { num: true }) + '</div><div>' + wInput('laborHours', '工時（小時）', { num: true }) + '</div></div>';
+    h += wInput('note', '備註');
+    h += '<button class="btn block" id="wSave">暫存處理過程</button>';
+
+    // 下段：處理結果，要結束這一段才選
+    h += '<div class="sec">處理結果</div><div class="hint">要結束這一段才選，選了會多出這個結果要填的欄位。</div><div class="choices results">' +
       Object.keys(RESULT_INFO).map(function (r) {
         var dis = RESULT_INFO[r].off[t.status];
         return '<button type="button" class="choice r-' + r + (w.result === r ? ' on' : '') + '" data-r="' + r + '"' + (dis ? ' disabled' : '') + '>' +
           r + '<small>' + (dis ? '現在不能選' : RESULT_INFO[r].sub) + '</small></button>';
       }).join('') + '</div>';
 
-    var lbl = function (text, req, opt) { return '<label for="w_asset">' + text + (req ? '<span class="req">*</span>' : '') + (opt ? '<span class="opt">' + opt + '</span>' : '') + '</label>'; };
-    if (!w.result) {
-      h += '<div class="hint" style="margin-top:10px">先選處理結果，下面會出現要填的欄位。</div>';
-    } else if (w.result === '處理完成') {
+    if (w.result === '處理完成') {
       h += '<label>修好了嗎？<span class="req">*</span></label><div class="choices outcomes">' + OUTCOMES.map(function (o, i) {
         return '<button type="button" class="choice o' + i + (w.outcome === o ? ' on' : '') + '" data-o="' + o + '">' + o + '</button>';
       }).join('') + '</div>';
-      var unfixed = w.outcome === OUTCOMES[1];
-      h += lbl('設備品項', true, '統計與查詢用，選以前用過的名稱') + assetInput();
-      h += wInput('record', '維修紀錄', { area: true, req: true, ph: unfixed ? '查到什麼問題、為什麼修不好、使用上要注意什麼' : '做了什麼、換了什麼零件' });
-      h += '<div class="grid2"><div>' + wInput('materialCost', '材料費（元）', { num: true }) + '</div><div>' + wInput('laborHours', '工時（小時）', { num: true }) + '</div></div>';
       if (isOut) h += wInput('vendorCost', '委外費用（元）', { num: true, req: true });
-      h += wInput('note', '備註');
+      h += '<div class="hint">送出前請確認上面的設備品項、處理經過都填了（必填）。</div>';
     } else if (w.result === '待料') {
-      h += lbl('設備品項', false, '知道的話先填') + assetInput();
       h += wInput('waitNote', '待料說明', { area: true, req: true, ph: '等什麼料、大概何時到' });
       h += wInput('prNo', '請購單號', { opt: '有開請購單才填，例如 PR-202612-003' });
     } else if (w.result === '委外') {
-      h += lbl('設備品項', true) + assetInput();
       h += '<div class="grid2">' + wInput('vendor', '廠商名稱', { req: true }) + '<div>' + wInput('vendorContact', '聯絡人') + '</div></div>';
       h += '<div class="grid2"><div>' + wInput('vendorPhone', '電話') + '</div><div>' + wInput('quote', '估價金額（元）', { num: true, req: true }) + '</div></div>';
       h += wInput('assessment', '評估說明', { area: true, req: true, ph: '為什麼要委外、有沒有比價' });
+      h += '<div class="hint">設備品項必填（在上面處理過程）。</div>';
     } else if (w.result === '報廢') {
-      h += lbl('設備品項', true) + assetInput();
       h += wInput('assessment', '評估說明', { area: true, req: true, ph: '為什麼不修了，例如修理費接近新品、零件停產' });
+      h += '<div class="hint">設備品項必填（在上面處理過程）。</div>';
     }
 
     var hid = hiddenKeys(t, w);
@@ -735,9 +737,7 @@
         '</ul><button type="button" class="btn sm" id="wClear">清掉這些</button></div>';
     }
     h += '<button class="btn primary block" id="wOk"' + (w.result ? '' : ' disabled') + '>確定</button>';
-    h += '<div class="acts" style="margin-top:10px"><button class="btn sm" id="wSave">暫存，晚點再填</button>';
-    if (t.status !== '委外處理中') h += '<button class="btn sm danger" id="wReturn">退回這張單</button>';
-    h += '</div>';
+    if (t.status !== '委外處理中') h += '<div class="acts" style="margin-top:10px"><button class="btn sm danger" id="wReturn">退回這張單</button></div>';
     return h;
   }
 
@@ -796,7 +796,7 @@
     if (w.result === '處理完成') {
       if (!w.outcome) m.push('修好了嗎（已修好或無法修好）');
       if (!s('asset')) m.push('設備品項');
-      if (!s('record')) m.push('維修紀錄');
+      if (!s('record')) m.push('處理經過');
       if (t.status === '委外處理中' && !s('vendorCost')) m.push('委外費用');
     } else if (w.result === '待料') {
       if (!s('waitNote')) m.push('待料說明');
