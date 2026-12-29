@@ -168,6 +168,7 @@
 
   function tabsFor() {
     var mineOpen = tickets().filter(function (t) { return t.mine && !FINAL[t.status]; }).length;
+    var nAck = ackList().length;
     var open = tickets().filter(function (t) { return !FINAL[t.status]; }).length;
     if (role() === '主任') {
       var nSign = inStatus(DIR_SIGN).length;
@@ -191,7 +192,7 @@
     }
     return [
       { k: 'new', label: '我要報修' },
-      { k: 'mine', label: '我的報修', n: mineOpen },
+      { k: 'mine', label: '我的報修', n: mineOpen + nAck, alert: nAck > 0 },
       { k: 'all', label: '進行中', n: open }
     ];
   }
@@ -246,6 +247,13 @@
     Array.prototype.forEach.call($app.querySelectorAll('[data-accept]'), function (b) {
       b.onclick = function (e) { e.stopPropagation(); doAccept(b.getAttribute('data-accept')); };
     });
+    Array.prototype.forEach.call($app.querySelectorAll('[data-ack]'), function (b) {
+      b.onclick = function (e) { e.stopPropagation(); doAck([b.getAttribute('data-ack')]); };
+    });
+    var aa = document.getElementById('ackAll');
+    if (aa) aa.onclick = function () { doAck(ackList().map(function (t) { return t.id; })); };
+    var ag = document.getElementById('goAck');
+    if (ag) ag.onclick = function () { S.tab = 'mine'; S.tabAuto = false; render(); window.scrollTo(0, 0); };
     if (S.tab === 'search') bindSearch();
     if (S.tab === 'stats') bindStats();
     if (S.tab === 'settings') bindSettings();
@@ -260,7 +268,10 @@
     if (!S.form) S.form = blankForm();
     var f = S.form, o = S.data.options, U = S.data.urgency;
     var uDesc = { '一般': '7 天內', '急件': '3 天內', '立即處理': '1 天內，影響住民安全' };
-    var h = '<div class="form">';
+    var h = '';
+    var nAck = role() === '一般' ? ackList().length : 0;
+    if (nAck) h += '<div class="alertbox ackbanner">你有 ' + nAck + ' 件報修處理完了 <button class="link" id="goAck">去看看</button></div>';
+    h += '<div class="form">';
     h += '<label>報修人員</label><div class="fixed">' + esc(S.data.user.name) + '　<span class="muted small">報修日期 ' + md(today()) + '</span></div>';
 
     h += '<label>緊急程度<span class="req">*</span></label><div class="choices u3">' +
@@ -479,12 +490,41 @@
     return h;
   }
 
+  // ===== 結案通知：報修人按「我知道了」才移到已結束 =====
+  function ackList() { return tickets().filter(function (t) { return t.mine && t.needAck; }); }
+  function ackResult(t) {
+    if (t.status === '退回') return { cls: 'bad', head: '退回', text: t.returnReason };
+    if (t.status === '報廢') return { cls: 'bad', head: '已報廢', text: t.disposal || t.assessment };
+    if (t.result === '無法修復，照常使用') return { cls: 'warn', head: '沒修好，先照常使用', text: t.record };
+    return { cls: 'ok', head: '已修好', text: t.record };
+  }
+  function ackCard(t) {
+    var r = ackResult(t), txt = String(r.text || '');
+    return '<div class="card ack ack-' + r.cls + '" data-id="' + esc(t.id) + '">' +
+      '<h3><span class="no">' + esc(t.id) + '</span>' + esc(t.item) + ' <span class="tag s-' + esc(t.status) + '">' + esc(t.status) + '</span></h3>' +
+      '<div class="meta">' + esc(t.floor) + '　' + esc(t.location) + '　' + md(t.reportDate) + ' 報修</div>' +
+      '<div class="ackres"><b>' + esc(r.head) + '</b>' + (txt ? '：' + esc(txt.length > 60 ? txt.slice(0, 60) + '…' : txt) : '') + '</div>' +
+      '<div class="acts"><button class="btn primary sm" data-ack="' + esc(t.id) + '">我知道了</button></div></div>';
+  }
+  function doAck(ids) {
+    api('ack', { ids: ids }, false, '處理中…').then(function (r) {
+      setData(r); closeModal(); render();
+      toast(ids.length > 1 ? '已移到「已結束」' : ids[0] + ' 已移到「已結束」');
+    }, function () {});
+  }
+
   function viewMine() {
     var mine = tickets().filter(function (t) { return t.mine; });
     if (!mine.length) return '<div class="empty">你還沒有報修過</div>';
+    var acks = mine.filter(function (t) { return t.needAck; });
     var open = mine.filter(function (t) { return !FINAL[t.status]; });
-    var done = mine.filter(function (t) { return FINAL[t.status]; });
+    var done = mine.filter(function (t) { return FINAL[t.status] && !t.needAck; });
     var h = '';
+    if (acks.length) {
+      h += '<div class="group ackgroup">處理結果通知 ' + acks.length + ' 件' +
+        (acks.length >= 2 ? '<button class="btn sm" id="ackAll">全部知道了</button>' : '') + '</div>' +
+        '<div class="hint">總務處理完了，看過後按「我知道了」。點卡片可以看完整紀錄和照片。</div>' + acks.map(ackCard).join('');
+    }
     if (open.length) h += '<div class="group">處理中 ' + open.length + ' 件</div>' + open.map(card).join('');
     if (done.length) h += '<div class="group">已結束（近半年）</div>' + done.map(card).join('');
     return h;
@@ -573,6 +613,7 @@
 
     h += '<div id="ask"></div><div class="foot" id="dFoot">';
     if (t.mine && t.status === '待接單') h += '<button class="btn danger" id="dCancel">撤回這張單</button>';
+    if (t.mine && t.needAck && role() === '一般') h += '<button class="btn primary" id="dAck">我知道了</button>';
     if (canWorkRole() && t.status === '待接單') h += '<button class="btn danger" id="dReturn">退回</button><button class="btn primary" id="dAccept">接單</button>';
     h += '<button class="btn" id="dClose">關閉</button></div>';
     return h;
@@ -583,7 +624,12 @@
     'materialCost', 'laborHours', 'vendorCost', 'note', 'waitNote', 'prNo'];
   function workOf(t) {
     if (!S.work[t.id]) {
-      var keep = S.keepResult[t.id] || {};          // 上傳照片重新讀取後，保留剛選的處理結果
+      var keep = S.keepResult[t.id];                // 上傳照片重新讀取後，保留剛選的處理結果
+      if (!keep && t.draftResult) {                 // 沒有的話，用上次暫存時選的
+        var dr = String(t.draftResult).split('|');
+        keep = { result: RESULT_INFO[dr[0]] && !RESULT_INFO[dr[0]].off[t.status] ? dr[0] : '', outcome: dr[1] || '' };
+      }
+      keep = keep || {};
       var w = { result: keep.result || '', outcome: keep.outcome || '' };
       delete S.keepResult[t.id];
       WORK_KEYS.forEach(function (k) { w[k] = t[k] || ''; });
@@ -609,6 +655,29 @@
     '報廢': { sub: '送主任核示', next: '按確定後送主任核示。主任同意後，單子會變「待處置」，那時才可以拆零件或丟棄。', off: {} }
   };
   var OUTCOMES = ['已修好', '無法修好，堪用照常使用'];
+  // 每個處理結果會顯示的欄位；之前暫存、這次沒顯示的，要列出來讓總務決定保留或清掉
+  var RESULT_KEYS = {
+    '處理完成': ['asset', 'record', 'materialCost', 'laborHours', 'vendorCost', 'note'],
+    '待料': ['asset', 'waitNote', 'prNo'],
+    '委外': ['asset', 'vendor', 'vendorContact', 'vendorPhone', 'quote', 'assessment'],
+    '報廢': ['asset', 'assessment']
+  };
+  var WORK_LABEL = { asset: '設備品項', record: '維修紀錄', materialCost: '材料費', laborHours: '工時', vendorCost: '委外費用', note: '備註',
+    waitNote: '待料說明', prNo: '請購單號', vendor: '廠商名稱', vendorContact: '聯絡人', vendorPhone: '電話', quote: '估價金額', assessment: '評估說明' };
+  function hiddenKeys(t, w) {
+    if (!w.result) return [];
+    var show = RESULT_KEYS[w.result], keep = {};
+    // 已經核准的委外資料、待料中的說明是這張單的經過，不算暫存
+    if (t.status === '委外處理中') ['vendor', 'vendorContact', 'vendorPhone', 'quote', 'assessment', 'vendorCost'].forEach(function (k) { keep[k] = 1; });
+    if (t.status === '待料') { keep.waitNote = 1; keep.prNo = 1; }
+    return Object.keys(WORK_LABEL).filter(function (k) { return show.indexOf(k) < 0 && !keep[k] && String(w[k] || '').trim(); });
+  }
+  function hiddenText(w, k) {
+    var v = String(w[k]).trim();
+    if (k === 'materialCost' || k === 'vendorCost' || k === 'quote') return money(v.replace(/,/g, ''));
+    if (k === 'laborHours') return v + ' 小時';
+    return v.length > 40 ? v.slice(0, 40) + '…' : v;
+  }
   var SCRAP_WORDS = /報廢|無法維修|無法修|不能修|修不好|沒辦法修|換新|淘汰|丟掉/;
 
   function assetInput() {
@@ -659,6 +728,12 @@
       h += wInput('assessment', '評估說明', { area: true, req: true, ph: '為什麼不修了，例如修理費接近新品、零件停產' });
     }
 
+    var hid = hiddenKeys(t, w);
+    if (hid.length) {
+      h += '<div class="note hidbox">之前暫存的這些內容，「' + esc(w.result) + '」用不到，畫面上看不到。不清掉會一起存下來：<ul>' +
+        hid.map(function (k) { return '<li>' + WORK_LABEL[k] + '：' + esc(hiddenText(w, k)) + '</li>'; }).join('') +
+        '</ul><button type="button" class="btn sm" id="wClear">清掉這些</button></div>';
+    }
     h += '<button class="btn primary block" id="wOk"' + (w.result ? '' : ' disabled') + '>確定</button>';
     h += '<div class="acts" style="margin-top:10px"><button class="btn sm" id="wSave">暫存，晚點再填</button>';
     if (t.status !== '委外處理中') h += '<button class="btn sm danger" id="wReturn">退回這張單</button>';
@@ -755,7 +830,16 @@
     var afterPhotos = d.photos.filter(function (p) { return p.kind === '處理後'; }).length;
 
     document.getElementById('wSave').onclick = function () {
-      api('saveWork', { id: t.id, fields: fields() }, false, '暫存中…').then(function (r) { after(r, '已暫存', true, t.id); }, function () {});
+      api('saveWork', { id: t.id, fields: fields(), draft: { result: w.result, outcome: w.outcome } }, false, '暫存中…').then(function (r) {
+        S.keepResult[t.id] = { result: w.result, outcome: w.outcome };
+        after(r, '已暫存', true, t.id);
+      }, function () {});
+    };
+    var clr = document.getElementById('wClear');
+    if (clr) clr.onclick = function () {
+      hiddenKeys(t, w).forEach(function (k) { w[k] = ''; });
+      toast('已清掉，按確定或暫存後才會存下來');
+      redrawDetail(t, d);
     };
     var resume = document.getElementById('wResume');
     if (resume) resume.onclick = function () {
@@ -788,7 +872,8 @@
         title: '處理結果：' + r + (r === '處理完成' ? '（' + w.outcome + '）' : ''), ok: '確定送出', no: '選錯了，回去改', danger: r === '報廢' || !!hit,
         body: '<div class="next">' + RESULT_INFO[r].next + (unfixed ? '主任會看到這個東西沒修好，統計會另外列在「無法修復」。' : '') + '</div>' +
           (hit ? '<div class="alertbox bad">說明裡寫了「' + esc(hit[0]) + '」，確定是「已修好」嗎？如果修不好但還能用，請選「無法修好，堪用照常使用」；不能用了請選「報廢」。</div>' : '') +
-          '<ul class="check">' + rows + '</ul>',
+          '<ul class="check">' + rows +
+          (hiddenKeys(t, w).length ? checkRow(false, '一起保留之前暫存的：' + hiddenKeys(t, w).map(function (k) { return WORK_LABEL[k]; }).join('、')) : '') + '</ul>',
         onOk: function () {
           api('submitResult', { id: t.id, result: r, outcome: w.outcome, fields: fields() }, false, '送出中…').then(function (res) {
             after(res, { '處理完成': '已送主任結案簽核', '待料': '已改成待料', '委外': '已送主任核示', '報廢': '已送主任核示' }[r], false, t.id);
@@ -828,6 +913,8 @@
 
   function bindDetail(t, d) {
     document.getElementById('dClose').onclick = closeModal;
+    var dk = document.getElementById('dAck');
+    if (dk) dk.onclick = function () { doAck([t.id]); };
     var c = document.getElementById('dCancel');
     if (c) c.onclick = function () {
       if (!confirmInline(c, '確定撤回？')) return;
